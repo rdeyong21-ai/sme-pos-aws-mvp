@@ -1,0 +1,15 @@
+# Environment & secrets
+.env
+*.pem
+
+# Python
+pycache/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
