@@ -1,27 +1,25 @@
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db
+from app.api.auth import router as auth_router
+from app.api.routes import router as inventory_sales_router
 
 app = FastAPI(
-    title="SME Cloud Inventory & Sales Tracker API",
-    version="1.0.0",
-    description="Multi-tenant POS & Inventory backend deployed on AWS (EC2/ECR, RDS, SSM, SNS)",
+    title="Multi-Tenant SME Inventory & POS API",
+    version="0.1.0",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict to CloudFront domain once Member A deploys
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-@app.get("/health", tags=["Monitoring"])
-async def health_check(db: AsyncSession = Depends(get_db)):
-    try:
-        await db.execute(text("SELECT 1"))
-        return {"status": "healthy", "database": "connected"}
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Database unreachable: {exc}")
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(inventory_sales_router, prefix="/api/v1")
+
+
+@app.get("/health", tags=["Health"])
+async def health_check() -> dict[str, str]:
+    return {"status": "ok"}

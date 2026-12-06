@@ -1,60 +1,34 @@
+import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
-from passlib.context import CryptContext
-from pydantic import BaseModel
-from app.core.config import settings
+import bcrypt
+import jwt
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-bearer_scheme = HTTPBearer()
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "change-this-in-production-use-a-long-random-secret")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 
-class CurrentUser(BaseModel):
-    user_id: UUID
-    shop_id: UUID
-    email: str
-    role: str  # "OWNER" or "ATTENDANT"
 
 def hash_password(plain_password: str) -> str:
-    return pwd_context.hash(plain_password)
+    pw_bytes = plain_password.encode("utf-8")
+    return bcrypt.hashpw(pw_bytes, bcrypt.gensalt()).decode("utf-8")
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
 
-def create_access_token(user_id: UUID, shop_id: UUID, email: str, role: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+
+def create_access_token(user_id: UUID, shop_id: UUID, role: str) -> str:
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "shop_id": str(shop_id),
-        "email": email,
         "role": role,
-        "exp": expire,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)).timestamp()),
     }
-    return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-) -> CurrentUser:
-    token = credentials.credentials
-    try:
-        payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
-        return CurrentUser(
-            user_id=UUID(payload["sub"]),
-            shop_id=UUID(payload["shop_id"]),
-            email=payload["email"],
-            role=payload["role"],
-        )
-    except (JWTError, KeyError, ValueError):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authentication token",
-        )
 
-def require_owner(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-    if user.role != "OWNER":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: OWNER role required",
-        )
-    return user
+def decode_access_token(token: str) -> dict:
+    return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
