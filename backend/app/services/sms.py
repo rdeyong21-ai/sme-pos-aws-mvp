@@ -32,6 +32,7 @@ async def send_low_stock_sms(
     sms_webhook_url = os.getenv("SMS_WEBHOOK_URL")
     if not sms_webhook_url:
         logger.info("SMS_ALERT -> to=%s | %s", phone, message)
+        logger.warning("SMS_ALERT -> to=%s | %s", phone, message)
         return True
 
     # Optional external HTTP gateway hook (uses stdlib urllib in a thread if configured)

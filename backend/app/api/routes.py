@@ -1,81 +1,122 @@
 from decimal import Decimal
 from uuid import UUID
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.api.deps import get_current_shop_id, get_current_user
-from app.core.database import get_db
-from app.models import Product, Sale, Tenant, User
-from app.schemas import ProductCreate, ProductRead, SaleCreate, SaleRead
+
+from app.api.deps import get_current_user, get_db
+from app.models.models import Product, Sale, Tenant, User
+from app.schemas.schemas import (
+    ProductCreate,
+    ProductRead,
+    ProductRestock,
+    SaleCreate,
+    SaleRead,
+)
 from app.services.sms import send_low_stock_sms
 
-router = APIRouter(tags=["Inventory & Sales"])
+router = APIRouter()
 
 
 @router.post("/products", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
 async def create_product(
     payload: ProductCreate,
-    shop_id: UUID = Depends(get_current_shop_id),
     db: AsyncSession = Depends(get_db),
-) -> Product:
-    existing_stmt = select(Product).where(
-        Product.shop_id == shop_id,
-        Product.sku == payload.sku,
-    )
-    if (await db.execute(existing_stmt)).scalar_one_or_none() is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A product with this SKU already exists in your shop",
+    current_user: User = Depends(get_current_user),
+):
+    shop_id = current_user.shop_id
+    try:
+        product = Product(
+            shop_id=shop_id,
+            sku=payload.sku,
+            name=payload.name,
+            unit_price=payload.unit_price,
+            quantity_in_stock=payload.quantity_in_stock,
+            reorder_threshold=payload.reorder_threshold,
         )
-
-    product = Product(
-        shop_id=shop_id,
-        sku=payload.sku,
-        name=payload.name,
-        unit_price=payload.unit_price,
-        quantity_in_stock=payload.quantity_in_stock,
-        reorder_threshold=payload.reorder_threshold,
-    )
-    db.add(product)
-    await db.commit()
-    await db.refresh(product)
-    return product
+        db.add(product)
+        await db.commit()
+        await db.refresh(product)
+        return product
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise
 
 
 @router.get("/products", response_model=list[ProductRead])
 async def list_products(
-    shop_id: UUID = Depends(get_current_shop_id),
     db: AsyncSession = Depends(get_db),
-) -> list[Product]:
+    current_user: User = Depends(get_current_user),
+):
+    shop_id = current_user.shop_id
     stmt = (
         select(Product)
         .where(Product.shop_id == shop_id)
         .order_by(Product.created_at.desc())
     )
     result = await db.execute(stmt)
-    return list(result.scalars().all())
+    return result.scalars().all()
+
+
+@router.post("/products/{product_id}/restock", response_model=ProductRead)
+async def restock_product(
+    product_id: UUID,
+    payload: ProductRestock,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    shop_id = current_user.shop_id
+    try:
+        stmt = (
+            select(Product)
+            .where(Product.id == product_id, Product.shop_id == shop_id)
+            .with_for_update()
+        )
+        product = (await db.execute(stmt)).scalar_one_or_none()
+        if not product:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product not found in your shop",
+            )
+
+        product.quantity_in_stock += payload.quantity_added
+        await db.commit()
+        await db.refresh(product)
+        return product
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise
 
 
 @router.post("/sales", response_model=SaleRead, status_code=status.HTTP_201_CREATED)
-async def record_sale(
+async def create_sale(
     payload: SaleCreate,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
-    shop_id: UUID = Depends(get_current_shop_id),
     db: AsyncSession = Depends(get_db),
-) -> Sale:
-    async with db.begin():
-        # Lock the product row within this shop so concurrent sales cannot oversell
-        prod_stmt = (
+    current_user: User = Depends(get_current_user),
+):
+    shop_id = current_user.shop_id
+    should_alert = False
+    alert_product_name = ""
+    alert_sku = ""
+    alert_stock = 0
+    alert_threshold = 0
+
+    try:
+        stmt = (
             select(Product)
-            .where(
-                Product.id == payload.product_id,
-                Product.shop_id == shop_id,
-            )
+            .where(Product.id == payload.product_id, Product.shop_id == shop_id)
             .with_for_update()
         )
-        product = (await db.execute(prod_stmt)).scalar_one_or_none()
-        if product is None:
+        product = (await db.execute(stmt)).scalar_one_or_none()
+        if not product:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Product not found in your shop",
@@ -87,39 +128,50 @@ async def record_sale(
                 detail=f"Insufficient stock: only {product.quantity_in_stock} left",
             )
 
+        previous_stock = product.quantity_in_stock
         product.quantity_in_stock -= payload.quantity_sold
-        line_total = (Decimal(product.unit_price) * Decimal(payload.quantity_sold)).quantize(Decimal("0.01"))
-
+        total_amount = Decimal(payload.quantity_sold) * Decimal(str(product.unit_price)
+        )
         sale = Sale(
             shop_id=shop_id,
             product_id=product.id,
             recorded_by_user_id=current_user.id,
             quantity_sold=payload.quantity_sold,
             unit_price=product.unit_price,
-            total_amount=line_total,
+            total_amount=total_amount,
         )
         db.add(sale)
 
-        should_alert = product.quantity_in_stock <= product.reorder_threshold
-        alert_product_name = product.name
-        alert_sku = product.sku
-        alert_stock = product.quantity_in_stock
-        alert_threshold = product.reorder_threshold
+        if (
+            previous_stock > product.reorder_threshold
+            and product.quantity_in_stock <= product.reorder_threshold
+        ):
+            should_alert = True
+            alert_product_name = product.name
+            alert_sku = product.sku
+            alert_stock = product.quantity_in_stock
+            alert_threshold = product.reorder_threshold
 
-    await db.refresh(sale)
+        await db.commit()
+        await db.refresh(sale)
+        if should_alert:
+            tenant = (
+                await db.execute(select(Tenant).where(Tenant.id == shop_id))
+            ).scalar_one_or_none()
+            background_tasks.add_task(
+                send_low_stock_sms,
+                shop_id=str(shop_id),
+                phone=tenant.phone if tenant else None,
+                product_name=alert_product_name,
+                sku=alert_sku,
+                remaining_stock=alert_stock,
+                reorder_threshold=alert_threshold,
+            )
 
-    if should_alert:
-        tenant = (
-            await db.execute(select(Tenant).where(Tenant.id == shop_id))
-        ).scalar_one_or_none()
-        background_tasks.add_task(
-            send_low_stock_sms,
-            shop_id=str(shop_id),
-            phone=tenant.phone if tenant else None,
-            product_name=alert_product_name,
-            sku=alert_sku,
-            remaining_stock=alert_stock,
-            reorder_threshold=alert_threshold,
-        )
-
-    return sale
+        return sale
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise

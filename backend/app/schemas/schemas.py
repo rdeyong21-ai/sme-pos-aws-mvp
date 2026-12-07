@@ -54,7 +54,8 @@ class ProductUpdate(BaseModel):
     unit_price: Decimal | None = Field(default=None, ge=0, decimal_places=2)
     quantity_in_stock: int | None = Field(default=None, ge=0)
     reorder_threshold: int | None = Field(default=None, ge=0)
-
+class ProductRestock(BaseModel):
+    quantity_added: int = Field(..., gt=0)
 
 class ProductRead(ORMBase):
     id: UUID

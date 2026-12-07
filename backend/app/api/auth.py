@@ -46,7 +46,7 @@ async def register_shop(
             detail="A user with this email already exists",
         )
 
-    async with db.begin():
+    try:
         tenant = Tenant(
             name=payload.shop.name,
             phone=payload.shop.phone,
@@ -62,11 +62,13 @@ async def register_shop(
             role="owner",
         )
         db.add(user)
-        await db.flush()
-
-    await db.refresh(tenant)
-    await db.refresh(user)
-
+        await db.commit()
+        await db.refresh(tenant)
+        await db.refresh(user)
+    except Exception:
+        await db.rollback()
+        raise
+        raise
     token = create_access_token(user_id=user.id, shop_id=tenant.id, role=user.role)
     return RegisterShopResponse(tenant=tenant, user=user, access_token=token)
 
