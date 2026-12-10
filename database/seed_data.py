@@ -1,52 +1,74 @@
 import asyncio
 from decimal import Decimal
-from sqlalchemy import text
+
+from sqlalchemy import select
+
+from app.api.auth import hash_password
 from app.core.database import AsyncSessionLocal
-from app.core.security import hash_password
+from app.models.models import Product, Tenant, User
 
-async def seed():
+
+async def seed() -> None:
     async with AsyncSessionLocal() as db:
-        async with db.begin():
-            shop_id = (
-                await db.execute(
-                    text("""
-                        INSERT INTO shops (name, location, owner_phone)
-                        VALUES ('Molyko Smart Mini-Mart', 'Buea, Cameroon', '+237670000000')
-                        RETURNING id
-                    """)
+        tenant = (
+            await db.execute(select(Tenant).where(Tenant.name == "Buea Smart Mini-Mart"))
+        ).scalar_one_or_none()
+
+        if not tenant:
+            tenant = Tenant(
+                name="Buea Smart Mini-Mart",
+                phone="+237600000000",
+                is_active=True,
+            )
+            db.add(tenant)
+            await db.flush()
+
+        users_to_seed = [
+            ("Shop Owner", "owner@bueasmart.cm", "OwnerPass123!", "OWNER"),
+            ("POS Attendant", "attendant@bueasmart.cm", "AttendantPass123!", "ATTENDANT"),
+        ]
+        for full_name, email, plain_pw, role in users_to_seed:
+            existing_user = (
+                await db.execute(select(User).where(User.email == email))
+            ).scalar_one_or_none()
+            if not existing_user:
+                db.add(
+                    User(
+                        shop_id=tenant.id,
+                        full_name=full_name,
+                        email=email,
+                        password_hash=hash_password(plain_pw),
+                        role=role,
+                        is_active=True,
+                    )
                 )
-            ).scalar_one()
 
-            await db.execute(
-                text("""
-                    INSERT INTO users (shop_id, full_name, email, password_hash, role)
-                    VALUES
-                        (:shop_id, 'Shop Owner', 'owner@bueasmart.cm', :owner_pw, 'OWNER'),
-                        (:shop_id, 'POS Attendant', 'attendant@bueasmart.cm', :att_pw, 'ATTENDANT')
-                """),
-                {
-                    "shop_id": shop_id,
-                    "owner_pw": hash_password("OwnerPass123!"),
-                    "att_pw": hash_password("AttendantPass123!"),
-                },
-            )
+        products_to_seed = [
+            ("RICE-5KG", "Top Rice 5kg", Decimal("5000.00"), 20, 5),
+            ("OIL-1L", "Mayor Cooking Oil 1L", Decimal("1800.00"), 15, 4),
+            ("MILK-400G", "Peak Milk Tin 400g", Decimal("1400.00"), 8, 3),
+        ]
+        for sku, name, unit_price, qty, threshold in products_to_seed:
+            existing_product = (
+                await db.execute(
+                    select(Product).where(Product.shop_id == tenant.id, Product.sku == sku)
+                )
+            ).scalar_one_or_none()
+            if not existing_product:
+                db.add(
+                    Product(
+                        shop_id=tenant.id,
+                        sku=sku,
+                        name=name,
+                        unit_price=unit_price,
+                        quantity_in_stock=qty,
+                        reorder_threshold=threshold,
+                    )
+                )
 
-            await db.execute(
-                text("""
-                    INSERT INTO products (shop_id, name, sku, cost_price, selling_price, stock_qty, reorder_level)
-                    VALUES
-                        (:shop_id, 'Top Rice 5kg', 'RICE-5KG', :c1, :s1, 20, 5),
-                        (:shop_id, 'Mayor Cooking Oil 1L', 'OIL-1L', :c2, :s2, 15, 4),
-                        (:shop_id, 'Peak Milk Tin 400g', 'MILK-400G', :c3, :s3, 8, 3)
-                """),
-                {
-                    "shop_id": shop_id,
-                    "c1": Decimal("4200.00"), "s1": Decimal("5000.00"),
-                    "c2": Decimal("1500.00"), "s2": Decimal("1800.00"),
-                    "c3": Decimal("1100.00"), "s3": Decimal("1400.00"),
-                },
-            )
-    print("Seeded sample Buea shop, OWNER (owner@bueasmart.cm), ATTENDANT (attendant@bueasmart.cm), and products.")
+        await db.commit()
+        print("Seeded Buea Smart Mini-Mart tenant, users, and products.")
 
-if name == "main":
+
+if __name__ == "__main__":
     asyncio.run(seed())

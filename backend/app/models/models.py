@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String
+from sqlalchemy import CheckConstraint, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
@@ -46,6 +46,9 @@ class Product(Base):
     __table_args__ = (
         Index("ix_products_shop_id", "shop_id"),
         Index("ix_products_shop_sku", "shop_id", "sku", unique=True),
+        CheckConstraint("unit_price > 0", name="ck_products_unit_price_positive"),
+        CheckConstraint("quantity_in_stock >= 0", name="ck_products_quantity_in_stock_non_negative"),
+        CheckConstraint("reorder_threshold >= 0", name="ck_products_reorder_threshold_non_negative"),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -66,6 +69,9 @@ class Sale(Base):
     __table_args__ = (
         Index("ix_sales_shop_id", "shop_id"),
         Index("ix_sales_shop_created_at", "shop_id", "created_at"),
+        CheckConstraint("quantity_sold > 0", name="ck_sales_quantity_sold_positive"),
+        CheckConstraint("unit_price >= 0", name="ck_sales_unit_price_non_negative"),
+        CheckConstraint("total_amount >= 0", name="ck_sales_total_amount_non_negative"),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
