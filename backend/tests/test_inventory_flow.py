@@ -29,7 +29,10 @@ async def cleanup_constraint_test_products() -> None:
     TestSession = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False)
     try:
         async with TestSession() as db:
-            await db.execute(delete(Product).where(Product.sku.like("SKU-CHECK-900%")))
+            sku_filter = Product.sku.like("SKU-CHECK-900%") | Product.sku.like("SKU-HYST-%")
+            subq = select(Product.id).where(sku_filter)
+            await db.execute(delete(Sale).where(Sale.product_id.in_(subq)))
+            await db.execute(delete(Product).where(sku_filter))
             await db.commit()
     finally:
         await test_engine.dispose()
@@ -343,3 +346,84 @@ async def test_low_stock_alert_and_deduplication(monkeypatch):
     finally:
         await cleanup_constraint_test_products()
         await engine.dispose()
+
+@pytest.mark.asyncio
+async def test_restock_resets_low_stock_alert_cycle(monkeypatch):
+    sms_calls = []
+
+    async def fake_send_low_stock_sms(**kwargs):
+        sms_calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr("app.api.routes.send_low_stock_sms", fake_send_low_stock_sms)
+    monkeypatch.setattr("app.services.sms.send_low_stock_sms", fake_send_low_stock_sms)
+
+    from uuid import uuid4
+    sku = f"SKU-HYST-{uuid4().hex[:8].upper()}"
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        try:
+            token = await login_and_get_token(client, SHOP_A_EMAIL, TEST_PASSWORD)
+            headers = {"Authorization": f"Bearer {token}"}
+
+            r_create = await client.post(
+                f"{API_PREFIX}/products",
+                headers=headers,
+                json={
+                    "name": "Hysteresis Test Item",
+                    "sku": sku,
+                    "unit_price": "15.00",
+                    "quantity_in_stock": 6,
+                    "reorder_threshold": 5,
+                },
+            )
+            assert r_create.status_code in (200, 201), r_create.text
+            product_id = r_create.json()["id"]
+
+            # 1st sale: 6 -> 5 (crosses downward) => alert True, SMS #1
+            r_s1 = await client.post(
+                f"{API_PREFIX}/sales",
+                headers=headers,
+                json={"product_id": product_id, "quantity_sold": 1},
+            )
+            assert r_s1.status_code in (200, 201), r_s1.text
+            d1 = r_s1.json()
+            assert d1["remaining_stock"] == 5
+            assert d1["low_stock_alert_triggered"] is True
+            assert len(sms_calls) == 1
+
+            # 2nd sale: 5 -> 4 (already at/below threshold) => alert False, no duplicate SMS
+            r_s2 = await client.post(
+                f"{API_PREFIX}/sales",
+                headers=headers,
+                json={"product_id": product_id, "quantity_sold": 1},
+            )
+            assert r_s2.status_code in (200, 201), r_s2.text
+            d2 = r_s2.json()
+            assert d2["remaining_stock"] == 4
+            assert d2["low_stock_alert_triggered"] is False
+            assert len(sms_calls) == 1
+
+            # Restock: 4 + 4 -> 8 (above threshold 5)
+            r_restock = await client.post(
+                f"{API_PREFIX}/products/{product_id}/restock",
+                headers=headers,
+                json={"quantity_added": 4},
+            )
+            assert r_restock.status_code in (200, 201), r_restock.text
+            assert r_restock.json()["quantity_in_stock"] == 8# 3rd sale: 8 -> 5 (crosses downward again) => alert True, SMS #2
+            r_s3 = await client.post(
+                f"{API_PREFIX}/sales",
+                headers=headers,
+                json={"product_id": product_id, "quantity_sold": 3},
+            )
+            assert r_s3.status_code in (200, 201), r_s3.text
+            d3 = r_s3.json()
+            assert d3["remaining_stock"] == 5
+            assert d3["low_stock_alert_triggered"] is True
+            assert len(sms_calls) == 2
+            assert sms_calls[1]["remaining_stock"] == 5
+        finally:
+            await cleanup_constraint_test_products()
+            await engine.dispose()
+

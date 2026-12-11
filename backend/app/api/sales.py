@@ -77,7 +77,11 @@ async def create_sale(
         await db.commit()
         await db.refresh(sale)
         await db.refresh(product)
-        if previous_stock > product.reorder_threshold and product.quantity_in_stock <= product.reorder_threshold:
+        crossed_downward = (
+            previous_stock > product.reorder_threshold
+            and product.quantity_in_stock <= product.reorder_threshold
+        )
+        if crossed_downward:
             _tenant_res = await db.execute(select(Tenant).where(Tenant.id == current_user.shop_id))
             _tenant = _tenant_res.scalar_one_or_none()
             await send_low_stock_sms(
@@ -89,7 +93,7 @@ async def create_sale(
                 reorder_threshold=product.reorder_threshold,
             )
 
-        low_stock_triggered = product.quantity_in_stock <= product.reorder_threshold
+        low_stock_triggered = crossed_downward
         if low_stock_triggered:
             tenant_res = await db.execute(
                 select(Tenant).where(Tenant.id == current_user.shop_id)
