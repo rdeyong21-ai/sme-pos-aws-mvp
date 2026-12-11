@@ -44,7 +44,7 @@ class UserRead(ORMBase):
 class ProductCreate(BaseModel):
     sku: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=200)
-    unit_price: Decimal = Field(..., ge=0, decimal_places=2)
+    unit_price: Decimal = Field(..., gt=0, decimal_places=2)
     quantity_in_stock: int = Field(default=0, ge=0)
     reorder_threshold: int = Field(default=5, ge=0)
 
@@ -83,3 +83,5 @@ class SaleRead(ORMBase):
     unit_price: Decimal
     total_amount: Decimal
     created_at: datetime
+    remaining_stock: int = 0
+    low_stock_alert_triggered: bool = False

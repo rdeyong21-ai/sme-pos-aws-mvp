@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
@@ -39,6 +40,12 @@ async def create_product(
         await db.commit()
         await db.refresh(product)
         return product
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Product violates a database constraint (such as duplicate SKU in this shop).",
+        )
     except HTTPException:
         await db.rollback()
         raise
@@ -168,6 +175,8 @@ async def create_sale(
                 reorder_threshold=alert_threshold,
             )
 
+        sale.remaining_stock = product.quantity_in_stock
+        sale.low_stock_alert_triggered = should_alert
         return sale
     except HTTPException:
         await db.rollback()

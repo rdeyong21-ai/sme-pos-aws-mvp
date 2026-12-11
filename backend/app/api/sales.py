@@ -1,3 +1,4 @@
+from app.services.sms import send_low_stock_sms
 import logging
 from decimal import Decimal
 from uuid import UUID
@@ -7,8 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import get_current_user  # adjust to your actual auth dependency
-from app.db.session import get_db
+from app.api.deps import get_current_user  # adjust to your actual auth dependency
+from app.core.database import get_db
 from app.models import Product, Sale, Tenant, User  # adjust model names/paths if needed
 
 logger = logging.getLogger("sms_alerts")
@@ -62,6 +63,7 @@ async def create_sale(
                 detail="Insufficient stock for this sale",
             )
 
+        previous_stock = product.quantity_in_stock
         product.quantity_in_stock -= payload.quantity_sold
         total_amount = Decimal(str(product.unit_price)) * payload.quantity_sold
 
@@ -75,6 +77,17 @@ async def create_sale(
         await db.commit()
         await db.refresh(sale)
         await db.refresh(product)
+        if previous_stock > product.reorder_threshold and product.quantity_in_stock <= product.reorder_threshold:
+            _tenant_res = await db.execute(select(Tenant).where(Tenant.id == current_user.shop_id))
+            _tenant = _tenant_res.scalar_one_or_none()
+            await send_low_stock_sms(
+                shop_id=current_user.shop_id,
+                phone=_tenant.phone if _tenant else None,
+                sku=product.sku,
+                product_name=product.name,
+                remaining_stock=product.quantity_in_stock,
+                reorder_threshold=product.reorder_threshold,
+            )
 
         low_stock_triggered = product.quantity_in_stock <= product.reorder_threshold
         if low_stock_triggered:
